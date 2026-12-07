@@ -109,19 +109,12 @@ jobs:
       - name: Publish Maven artifact to Nexus
         run: |
           set -euo pipefail
-          settings_file="$RUNNER_TEMP/lab7-nexus-settings.xml"
-          trap 'rm -f "$settings_file"' EXIT
-          cat > "$settings_file" <<EOF
-          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
-            <servers><server><id>nexus</id><username>admin</username><password>${NEXUS_PASSWORD}</password></server></servers>
-          </settings>
-          EOF
-          mvn -B -f sample-java-app/pom.xml -s "$settings_file" \
-            org.apache.maven.plugins:maven-deploy-plugin:3.1.3:deploy-file \
-            -DgroupId=com.devops.lab7 -DartifactId=ci-demo -Dversion=1.0.0-SNAPSHOT \
-            -Dpackaging=jar -Dfile=target/ci-demo-1.0.0-SNAPSHOT.jar \
-            -DpomFile=pom.xml -Durl=http://127.0.0.1:8081/repository/maven-snapshots/ \
-            -DrepositoryId=nexus 2>&1 | tee results/nexus-publish.log
+          curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" \
+            -X POST 'http://127.0.0.1:8081/service/rest/v1/components?repository=maven-snapshots' \
+            -F 'maven2.groupId=com.devops.lab7' -F 'maven2.artifactId=ci-demo' \
+            -F 'maven2.version=1.0.0-SNAPSHOT' -F 'maven2.generate-pom=true' \
+            -F 'maven2.asset1=@artifacts/ci-demo-1.0.0-SNAPSHOT.jar' \
+            -F 'maven2.asset1.extension=jar' 2>&1 | tee results/nexus-publish.log
           artifact_url=''
           for attempt in $(seq 1 30); do
             artifact_url=$(curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" \
@@ -133,7 +126,6 @@ jobs:
           test -n "$artifact_url"
           curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" -I "$artifact_url" \
             2>&1 | tee results/nexus-artifact.log
-
       - name: Configure and start Jenkins
         run: |
           set -euo pipefail

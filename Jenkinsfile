@@ -57,16 +57,12 @@ pipeline {
                 withCredentials([usernamePassword(credentialsId: 'nexus-credentials', usernameVariable: 'NEXUS_USERNAME', passwordVariable: 'NEXUS_PASSWORD')]) {
                     dir('sample-java-app') {
                         sh '''
-                          cat > "$WORKSPACE/nexus-settings.xml" <<SETTINGS
-                          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
-                            <servers><server><id>nexus</id><username>${NEXUS_USERNAME}</username><password>${NEXUS_PASSWORD}</password></server></servers>
-                          </settings>
-                          SETTINGS
-                          mvn -B -s "$WORKSPACE/nexus-settings.xml" deploy:deploy-file \
-                            -DgroupId=com.devops.lab7 -DartifactId=ci-demo -Dversion=1.0.0-SNAPSHOT \
-                            -Dpackaging=jar -Dfile=target/ci-demo-1.0.0-SNAPSHOT.jar -DpomFile=pom.xml \
-                            -Durl="$NEXUS_URL/repository/maven-snapshots/" -DrepositoryId=nexus
-                          rm -f "$WORKSPACE/nexus-settings.xml"
+                          curl --fail --silent --show-error -u "${NEXUS_USERNAME}:${NEXUS_PASSWORD}" \
+                            -X POST "$NEXUS_URL/service/rest/v1/components?repository=maven-snapshots" \
+                            -F 'maven2.groupId=com.devops.lab7' -F 'maven2.artifactId=ci-demo' \
+                            -F 'maven2.version=1.0.0-SNAPSHOT' -F 'maven2.generate-pom=true' \
+                            -F 'maven2.asset1=@target/ci-demo-1.0.0-SNAPSHOT.jar' \
+                            -F 'maven2.asset1.extension=jar'
                         '''
                     }
                 }
