@@ -1,0 +1,6 @@
+.env
+results/*.tmp
+*.log
+!results/*.log
+sample-java-app/target/
+node_modules/

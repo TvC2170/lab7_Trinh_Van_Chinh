@@ -1,0 +1,248 @@
+name: Lab 7 Jenkins Nexus Sonar CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'results/**'
+      - 'screenshots/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: lab7-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  lab7:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      SONAR_ADMIN_PASSWORD: admin12345
+      JENKINS_ADMIN_ID: admin
+      JENKINS_ADMIN_PASSWORD: admin123
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java and capture tools
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: maven
+
+      - name: Install UI screenshot tools
+        run: |
+          set -euo pipefail
+          mkdir -p results screenshots
+          sudo sysctl -w vm.max_map_count=262144
+          sudo apt-get update
+          sudo apt-get install -y xterm xvfb scrot jq
+          printf 'Student: Trịnh Văn Chinh (dtc235180026)\nRun: %s\nCommit: %s\n' \
+            "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$GITHUB_SHA" > results/RUN-INFO.txt
+
+      - name: Start Nexus and SonarQube with Compose
+        run: |
+          set -euo pipefail
+          docker compose up -d nexus sonarqube
+          for attempt in $(seq 1 120); do
+            nexus_status=$(curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8081/service/rest/v1/status || true)
+            sonar_status=$(curl --silent http://127.0.0.1:9000/api/system/status | jq -r '.status // empty' 2>/dev/null || true)
+            if [[ "$nexus_status" == '200' && "$sonar_status" == 'UP' ]]; then break; fi
+            sleep 5
+          done
+          test "$sonar_status" = UP
+          echo 'Nexus status: ready' | tee results/nexus-start.log
+          echo 'SonarQube status: UP' | tee results/sonarqube-start.log
+          for attempt in $(seq 1 60); do
+            NEXUS_PASSWORD=$(docker exec lab7-nexus cat /nexus-data/admin.password 2>/dev/null || true)
+            if [[ -n "$NEXUS_PASSWORD" ]]; then break; fi
+            sleep 5
+          done
+          test -n "$NEXUS_PASSWORD"
+          echo "NEXUS_PASSWORD=$NEXUS_PASSWORD" >> "$GITHUB_ENV"
+          curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" -X POST \
+            -H 'Content-Type: application/json' \
+            'http://127.0.0.1:8081/service/rest/v1/repositories/maven/hosted' \
+            -d '{"name":"maven-snapshots","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true,"writePolicy":"ALLOW"},"maven":{"versionPolicy":"SNAPSHOT","layoutPolicy":"STRICT"}}' \
+            || curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" http://127.0.0.1:8081/service/rest/v1/repositories >/dev/null
+          curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" http://127.0.0.1:8081/service/rest/v1/repositories \
+            | jq -e '.[] | select(.name == "maven-snapshots")' >/dev/null
+
+      - name: Configure SonarQube token
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error -u "admin:admin" -X POST \
+            http://127.0.0.1:9000/api/users/change_password \
+            --data-urlencode 'login=admin' --data-urlencode 'previousPassword=admin' \
+            --data-urlencode "password=$SONAR_ADMIN_PASSWORD" >/dev/null
+          SONAR_TOKEN=$(curl --fail --silent --show-error -u "admin:$SONAR_ADMIN_PASSWORD" -X POST \
+            http://127.0.0.1:9000/api/user_tokens/generate \
+            --data-urlencode "name=lab7-ci-$GITHUB_RUN_ID" | jq -r .token)
+          test -n "$SONAR_TOKEN" && test "$SONAR_TOKEN" != null
+          echo "SONAR_TOKEN=$SONAR_TOKEN" >> "$GITHUB_ENV"
+
+      - name: Build, test and package Java project
+        run: |
+          set -euo pipefail
+          mvn -B -f sample-java-app/pom.xml clean compile 2>&1 | tee results/build.log
+          mvn -B -f sample-java-app/pom.xml test 2>&1 | tee results/test-results.log
+          mvn -B -f sample-java-app/pom.xml package -DskipTests 2>&1 | tee results/package.log
+          mkdir -p artifacts
+          cp sample-java-app/target/ci-demo-1.0.0-SNAPSHOT.jar artifacts/
+          ls -lh artifacts/*.jar | tee results/artifact-size.log
+
+      - name: Run SonarQube analysis
+        env:
+          SONAR_HOST_URL: http://127.0.0.1:9000
+        run: |
+          set -euo pipefail
+          mvn -B -f sample-java-app/pom.xml sonar:sonar \
+            -Dsonar.host.url="$SONAR_HOST_URL" -Dsonar.projectKey=devops-lab7 \
+            -Dsonar.projectName='DevOps Lab 7 CI Demo' -Dsonar.token="$SONAR_TOKEN" \
+            2>&1 | tee results/sonar-analysis.log
+
+      - name: Publish Maven artifact to Nexus
+        run: |
+          set -euo pipefail
+          settings_file="$RUNNER_TEMP/lab7-nexus-settings.xml"
+          trap 'rm -f "$settings_file"' EXIT
+          cat > "$settings_file" <<EOF
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0">
+            <servers><server><id>nexus</id><username>admin</username><password>${NEXUS_PASSWORD}</password></server></servers>
+          </settings>
+          EOF
+          mvn -B -f sample-java-app/pom.xml -s "$settings_file" \
+            org.apache.maven.plugins:maven-deploy-plugin:3.1.3:deploy-file \
+            -DgroupId=com.devops.lab7 -DartifactId=ci-demo -Dversion=1.0.0-SNAPSHOT \
+            -Dpackaging=jar -Dfile=artifacts/ci-demo-1.0.0-SNAPSHOT.jar \
+            -DpomFile=sample-java-app/pom.xml -Durl=http://127.0.0.1:8081/repository/maven-snapshots/ \
+            -DrepositoryId=nexus 2>&1 | tee results/nexus-publish.log
+          artifact_url=''
+          for attempt in $(seq 1 30); do
+            artifact_url=$(curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" \
+              'http://127.0.0.1:8081/service/rest/v1/search/assets?repository=maven-snapshots&group=com.devops.lab7&name=ci-demo' \
+              | jq -r '[.items[]? | select(.path | endswith(".jar")) | .downloadUrl][0] // empty')
+            if [[ -n "$artifact_url" ]]; then break; fi
+            sleep 2
+          done
+          test -n "$artifact_url"
+          curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" -I "$artifact_url" \
+            2>&1 | tee results/nexus-artifact.log
+
+      - name: Configure and start Jenkins
+        run: |
+          set -euo pipefail
+          cat > .env <<EOF
+          JENKINS_ADMIN_ID=$JENKINS_ADMIN_ID
+          JENKINS_ADMIN_PASSWORD=$JENKINS_ADMIN_PASSWORD
+          NEXUS_USERNAME=admin
+          NEXUS_PASSWORD=$NEXUS_PASSWORD
+          SONAR_TOKEN=$SONAR_TOKEN
+          EOF
+          docker compose up -d --build jenkins
+          ready=false
+          for attempt in $(seq 1 120); do
+            if curl --silent --output /dev/null --write-out '%{http_code}' http://127.0.0.1:8080/login | grep -q '^200$'; then ready=true; break; fi
+            sleep 5
+          done
+          test "$ready" = true
+          for attempt in $(seq 1 30); do
+            if curl --fail --silent -u "$JENKINS_ADMIN_ID:$JENKINS_ADMIN_PASSWORD" http://127.0.0.1:8080/api/json >/dev/null; then break; fi
+            sleep 5
+          done
+          curl --fail --silent -u "$JENKINS_ADMIN_ID:$JENKINS_ADMIN_PASSWORD" http://127.0.0.1:8080/api/json >/dev/null
+          docker compose ps | tee results/docker-ps.log
+          docker ps --filter name=lab7 --format 'table {{.Names}}\t{{.Status}}\t{{.Ports}}' | tee -a results/docker-ps.log
+
+      - name: Create Pipeline Job from SCM and run Jenkins CI
+        run: |
+          set -euo pipefail
+          job_xml="$RUNNER_TEMP/lab7-jenkins-job.xml"
+          cat > "$job_xml" <<'EOF'
+          <?xml version='1.1' encoding='UTF-8'?>
+          <flow-definition plugin="workflow-job">
+            <description>DevOps Lab 7 CI Pipeline</description><keepDependencies>false</keepDependencies>
+            <properties/><definition class="org.jenkinsci.plugins.workflow.cps.CpsScmFlowDefinition" plugin="workflow-cps">
+              <scm class="hudson.plugins.git.GitSCM" plugin="git">
+                <configVersion>2</configVersion><userRemoteConfigs><hudson.plugins.git.UserRemoteConfig><url>https://github.com/TvC2170/lab7_Trinh_Van_Chinh.git</url><credentialsId></credentialsId></hudson.plugins.git.UserRemoteConfig></userRemoteConfigs>
+                <branches><hudson.plugins.git.BranchSpec><name>*/main</name></hudson.plugins.git.BranchSpec></branches>
+                <doGenerateSubmoduleConfigurations>false</doGenerateSubmoduleConfigurations><submoduleCfg class="empty-list"/><extensions/>
+              </scm><scriptPath>Jenkinsfile</scriptPath><lightweight>true</lightweight>
+            </definition><triggers/><disabled>false</disabled>
+          </flow-definition>
+          EOF
+          crumb_json=$(curl --fail --silent -u "$JENKINS_ADMIN_ID:$JENKINS_ADMIN_PASSWORD" http://127.0.0.1:8080/crumbIssuer/api/json)
+          crumb_field=$(echo "$crumb_json" | jq -r .crumbRequestField)
+          crumb=$(echo "$crumb_json" | jq -r .crumb)
+          curl --fail --silent --show-error -u "$JENKINS_ADMIN_ID:$JENKINS_ADMIN_PASSWORD" \
+            -H "$crumb_field: $crumb" -H 'Content-Type: application/xml' \
+            --data-binary "@$job_xml" \
+            'http://127.0.0.1:8080/createItem?name=DevOps-Lab7-CI-Pipeline'
+          curl --fail --silent --show-error -u "$JENKINS_ADMIN_ID:$JENKINS_ADMIN_PASSWORD" \
+            -H "$crumb_field: $crumb" -X POST \
+            'http://127.0.0.1:8080/job/DevOps-Lab7-CI-Pipeline/build?delay=0sec'
+          build_number=0
+          for attempt in $(seq 1 240); do
+            build_json=$(curl --silent -u "$JENKINS_ADMIN_ID:$JENKINS_ADMIN_PASSWORD" \
+              http://127.0.0.1:8080/job/DevOps-Lab7-CI-Pipeline/lastBuild/api/json || true)
+            building=$(echo "$build_json" | jq -r '.building // true')
+            build_number=$(echo "$build_json" | jq -r '.number // 0')
+            result=$(echo "$build_json" | jq -r '.result // "RUNNING"')
+            if [[ "$building" == false ]]; then echo "Jenkins build #$build_number: $result" | tee results/jenkins-build.log; break; fi
+            sleep 5
+          done
+          test "$build_number" -gt 0
+          test "$result" = SUCCESS
+          curl --fail --silent --show-error -u "$JENKINS_ADMIN_ID:$JENKINS_ADMIN_PASSWORD" \
+            "http://127.0.0.1:8080/job/DevOps-Lab7-CI-Pipeline/$build_number/consoleText" \
+            | tee results/jenkins-console.log
+          curl --fail --silent -u "$JENKINS_ADMIN_ID:$JENKINS_ADMIN_PASSWORD" \
+            "http://127.0.0.1:8080/job/DevOps-Lab7-CI-Pipeline/$build_number/api/json" \
+            | jq '{number,result,duration,fullDisplayName}' > results/jenkins-build-summary.json
+
+      - name: Install Playwright and capture Jenkins, Nexus and Sonar screenshots
+        if: always()
+        run: |
+          set -euo pipefail
+          npm ci
+          npx playwright install --with-deps chromium
+          node scripts/capture-jenkins-ui.js
+          bash scripts/capture-docker-ps.sh
+        env:
+          JENKINS_URL: http://127.0.0.1:8080
+          NEXUS_URL: http://127.0.0.1:8081
+          NEXUS_USERNAME: admin
+          SONAR_URL: http://127.0.0.1:9000
+
+      - name: Upload jar, reports and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lab7-jenkins-nexus-sonar-results
+          path: |
+            artifacts/
+            results/
+            screenshots/
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Cleanup Docker Compose services
+        if: always()
+        run: docker compose down -v --remove-orphans || true
+
+      - name: Publish run evidence to repository
+        if: always()
+        run: |
+          printf 'Run: %s\nCommit: %s\n' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$GITHUB_SHA" > results/RUN-INFO.txt
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A artifacts results screenshots
+          if ! git diff --cached --quiet; then
+            git commit -m "Save Lab 7 CI results and screenshots #$GITHUB_RUN_NUMBER"
+            git push
+          fi
