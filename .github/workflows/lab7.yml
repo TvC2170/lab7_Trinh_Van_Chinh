@@ -82,6 +82,13 @@ jobs:
             -d '{"name":"maven-snapshots","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true,"writePolicy":"ALLOW"},"maven":{"versionPolicy":"SNAPSHOT","layoutPolicy":"STRICT"}}'
           curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" http://127.0.0.1:8081/service/rest/v1/repositories \
             | jq -e '.[] | select(.name == "maven-snapshots")' >/dev/null
+          curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" -X POST \
+            -H 'Content-Type: application/json' 'http://127.0.0.1:8081/service/rest/v1/security/roles' \
+            -d '{"id":"lab7-deployer","name":"Lab 7 Maven Deployer","description":"Upload Lab 7 build artifacts","privileges":["nx-repository-view-maven2-maven-snapshots-add","nx-repository-view-maven2-maven-snapshots-edit","nx-repository-view-maven2-maven-snapshots-read","nx-repository-view-maven2-maven-snapshots-browse"],"roles":[]}'
+          curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" -X POST \
+            -H 'Content-Type: application/json' 'http://127.0.0.1:8081/service/rest/v1/security/users' \
+            -d '{"userId":"lab7-deployer","firstName":"Lab7","lastName":"Deployer","emailAddress":"lab7-deployer@example.invalid","password":"Lab7Nexus2026Pass","status":"active","roles":["lab7-deployer"]}'
+          echo 'NEXUS_USERNAME=lab7-deployer' >> "$GITHUB_ENV"
 
       - name: Configure SonarQube token
         run: |
@@ -119,7 +126,7 @@ jobs:
       - name: Publish Maven artifact to Nexus
         run: |
           set -euo pipefail
-          curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" \
+          curl --fail --silent --show-error -u "$NEXUS_USERNAME:$NEXUS_PASSWORD" \
             -X POST 'http://127.0.0.1:8081/service/rest/v1/components?repository=maven-snapshots' \
             -F 'maven2.groupId=com.devops.lab7' -F 'maven2.artifactId=ci-demo' \
             -F 'maven2.version=1.0.0-SNAPSHOT' -F 'maven2.generate-pom=true' \
@@ -127,14 +134,14 @@ jobs:
             -F 'maven2.asset1.extension=jar' 2>&1 | tee results/nexus-publish.log
           artifact_url=''
           for attempt in $(seq 1 30); do
-            artifact_url=$(curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" \
+            artifact_url=$(curl --fail --silent --show-error -u "$NEXUS_USERNAME:$NEXUS_PASSWORD" \
               'http://127.0.0.1:8081/service/rest/v1/search/assets?repository=maven-snapshots&group=com.devops.lab7&name=ci-demo' \
               | jq -r '[.items[]? | select(.path | endswith(".jar")) | .downloadUrl][0] // empty')
             if [[ -n "$artifact_url" ]]; then break; fi
             sleep 2
           done
           test -n "$artifact_url"
-          curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" -I "$artifact_url" \
+          curl --fail --silent --show-error -u "$NEXUS_USERNAME:$NEXUS_PASSWORD" -I "$artifact_url" \
             2>&1 | tee results/nexus-artifact.log
       - name: Configure and start Jenkins
         run: |
@@ -142,7 +149,7 @@ jobs:
           cat > .env <<EOF
           JENKINS_ADMIN_ID=$JENKINS_ADMIN_ID
           JENKINS_ADMIN_PASSWORD=$JENKINS_ADMIN_PASSWORD
-          NEXUS_USERNAME=admin
+          NEXUS_USERNAME=$NEXUS_USERNAME
           NEXUS_PASSWORD=$NEXUS_PASSWORD
           SONAR_TOKEN=$SONAR_TOKEN
           EOF
