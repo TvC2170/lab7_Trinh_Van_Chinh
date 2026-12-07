@@ -119,8 +119,8 @@ jobs:
           mvn -B -f sample-java-app/pom.xml -s "$settings_file" \
             org.apache.maven.plugins:maven-deploy-plugin:3.1.3:deploy-file \
             -DgroupId=com.devops.lab7 -DartifactId=ci-demo -Dversion=1.0.0-SNAPSHOT \
-            -Dpackaging=jar -Dfile=artifacts/ci-demo-1.0.0-SNAPSHOT.jar \
-            -DpomFile=sample-java-app/pom.xml -Durl=http://127.0.0.1:8081/repository/maven-snapshots/ \
+            -Dpackaging=jar -Dfile=target/ci-demo-1.0.0-SNAPSHOT.jar \
+            -DpomFile=pom.xml -Durl=http://127.0.0.1:8081/repository/maven-snapshots/ \
             -DrepositoryId=nexus 2>&1 | tee results/nexus-publish.log
           artifact_url=''
           for attempt in $(seq 1 30); do
