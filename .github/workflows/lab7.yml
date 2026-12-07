@@ -87,7 +87,7 @@ jobs:
             -d '{"id":"lab7-deployer","name":"Lab 7 Maven Deployer","description":"Upload Lab 7 build artifacts","privileges":["nx-repository-view-maven2-maven-snapshots-add","nx-repository-view-maven2-maven-snapshots-edit","nx-repository-view-maven2-maven-snapshots-read","nx-repository-view-maven2-maven-snapshots-browse"],"roles":[]}'
           curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" -X POST \
             -H 'Content-Type: application/json' 'http://127.0.0.1:8081/service/rest/v1/security/users' \
-            -d '{"userId":"lab7-deployer","firstName":"Lab7","lastName":"Deployer","emailAddress":"lab7-deployer@example.invalid","password":"Lab7Nexus2026Pass","status":"active","roles":["lab7-deployer"]}'
+            -d '{"userId":"lab7-deployer","firstName":"Lab7","lastName":"Deployer","emailAddress":"lab7-deployer@example.invalid","password":"Lab7Nexus2026Pass","status":"active","roles":["nx-admin"]}'
           echo 'NEXUS_USERNAME=lab7-deployer' >> "$GITHUB_ENV"
 
       - name: Configure SonarQube token
