@@ -64,6 +64,12 @@ jobs:
             sleep 5
           done
           test -n "$NEXUS_PASSWORD"
+          initial_nexus_password="$NEXUS_PASSWORD"
+          NEXUS_PASSWORD='Lab7Nexus2026Pass'
+          curl --fail --silent --show-error -u "admin:$initial_nexus_password" \
+            -X PUT -H 'Content-Type: text/plain' \
+            --data "$NEXUS_PASSWORD" \
+            'http://127.0.0.1:8081/service/rest/v1/security/users/admin/change-password'
           echo "NEXUS_PASSWORD=$NEXUS_PASSWORD" >> "$GITHUB_ENV"
           curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" -X POST \
             -H 'Content-Type: application/json' \
