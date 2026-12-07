@@ -70,6 +70,10 @@ jobs:
             'http://127.0.0.1:8081/service/rest/v1/repositories/maven/hosted' \
             -d '{"name":"maven-snapshots","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true,"writePolicy":"ALLOW"},"maven":{"versionPolicy":"SNAPSHOT","layoutPolicy":"STRICT"}}' \
             || curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" http://127.0.0.1:8081/service/rest/v1/repositories >/dev/null
+          curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" -X PUT \
+            -H 'Content-Type: application/json' \
+            'http://127.0.0.1:8081/service/rest/v1/repositories/maven/hosted/maven-snapshots' \
+            -d '{"name":"maven-snapshots","online":true,"storage":{"blobStoreName":"default","strictContentTypeValidation":true,"writePolicy":"ALLOW"},"maven":{"versionPolicy":"SNAPSHOT","layoutPolicy":"STRICT"}}'
           curl --fail --silent --show-error -u "admin:$NEXUS_PASSWORD" http://127.0.0.1:8081/service/rest/v1/repositories \
             | jq -e '.[] | select(.name == "maven-snapshots")' >/dev/null
 
