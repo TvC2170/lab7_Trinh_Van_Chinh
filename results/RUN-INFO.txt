@@ -1,2 +1,2 @@
-Run: https://github.com/TvC2170/lab7_Trinh_Van_Chinh/actions/runs/47740336659
-Commit: dbb650a3366a56718c5fb0778dbe62efdb347f56
+Run: https://github.com/TvC2170/lab7_Trinh_Van_Chinh/actions/runs/47740799977
+Commit: 10e5e8ae227d733e345df5d61424b8f1b457a05f
